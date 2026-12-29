@@ -1,0 +1,6 @@
+[package]
+name = "jsonslice"
+description = "An immutable JSON DOM in a single allocation"
+version = "0.1.0"
+edition = "2021"
+publish = false

@@ -1,0 +1,232 @@
+use jsonslice::*;
+#[test]
+fn navigate() {
+    let d = parse(r#" {"":null,"a":[[],{},true,false,"",0,{"\u0061":"\ud83d\ude80\nπ"}],"a":2} "#)
+        .unwrap();
+    let o = d.root().as_object().unwrap();
+    assert_eq!(o.iter().map(|(k, _)| k).collect::<Vec<_>>(), ["", "a", "a"]);
+    assert!(matches!(o.get("").unwrap().kind(), Kind::Null));
+    let a = o.get("a").unwrap().as_array().unwrap();
+    assert!(a.get(0).unwrap().as_array().unwrap().is_empty());
+    assert!(a.get(1).unwrap().as_object().unwrap().is_empty());
+    assert!(matches!(a.get(2).unwrap().kind(), Kind::Bool(true)));
+    assert!(matches!(a.get(3).unwrap().kind(), Kind::Bool(false)));
+    assert_eq!(a.get(4).unwrap().as_str(), Some(""));
+    assert!(matches!(
+        a.get(5).unwrap().kind(),
+        Kind::Number(Number::Unsigned(0))
+    ));
+    assert!(a.get(7).is_none());
+    let child = a.iter().next_back().unwrap().to_document();
+    drop(d);
+    assert_eq!(child.root().get("a").unwrap().as_str(), Some("🚀\nπ"));
+}
+#[test]
+fn malformed() {
+    for s in [
+        "",
+        " ",
+        "true0",
+        "[",
+        "{",
+        "{1:2}",
+        r#"{"x":1,}"#,
+        r#"{"x" 1}"#,
+        "[1,]",
+        "[1 2]",
+        "[}",
+        "[[]",
+        "-",
+        "01",
+        "-01",
+        "1.",
+        "1e+",
+        "NaN",
+        "null\0",
+        "\"a\nb\"",
+        r#""\ud800""#,
+        r#""\udc01""#,
+        r#""\ud800\u0000""#,
+        r#""\x""#,
+        "\"\\",
+    ] {
+        assert!(parse(s).is_err(), "{s:?}")
+    }
+}
+#[test]
+fn numbers() {
+    for s in ["-0", "-1.23E+9999", "18446744073709551616"] {
+        assert!(matches!(parse(s).unwrap().root().kind(),Kind::Number(Number::Decimal(x)) if x==s))
+    }
+    for x in [0, 1, 255, 256, 65536, u64::MAX] {
+        assert!(
+            matches!(parse(&x.to_string()).unwrap().root().kind(),Kind::Number(Number::Unsigned(y)) if x==y)
+        )
+    }
+}
+#[test]
+fn boundaries() {
+    for n in [
+        0, 1, 31, 32, 127, 128, 255, 256, 8191, 8192, 2097151, 2097152,
+    ] {
+        let x = "a".repeat(n);
+        let d = parse(&format!(r#"{{"{x}":[null,"{x}"],"y":true}}"#)).unwrap();
+        assert_eq!(
+            d.root().get(&x).unwrap().at(1).unwrap().as_str(),
+            Some(x.as_str())
+        );
+        assert!(matches!(
+            d.root().get("y").unwrap().kind(),
+            Kind::Bool(true)
+        ));
+    }
+}
+#[test]
+fn wide() {
+    for n in [1, 2, 255, 256, 65535, 65536, 1000000] {
+        let d = parse(&format!("[{}true]", "null,".repeat(n - 1))).unwrap();
+        let a = d.root().as_array().unwrap();
+        assert_eq!(a.len(), n);
+        assert!(matches!(a.get(n - 1).unwrap().kind(), Kind::Bool(true)));
+        assert!(d.encoded_len() <= n + 5);
+    }
+}
+#[test]
+fn deep() {
+    let n = 100000;
+    let s = format!("{}0{}", "[{\"a\":".repeat(n), "}]".repeat(n));
+    let d = parse(&s).unwrap();
+    let mut v = d.root();
+    for _ in 0..n {
+        v = v.at(0).unwrap().get("a").unwrap()
+    }
+    assert!(matches!(v.kind(), Kind::Number(Number::Unsigned(0))));
+    assert!(parse(&s[..s.len() - 1]).is_err());
+}
+#[test]
+fn uniform() {
+    let d = parse(r#"[["abc","xyz"],[false,false],[1,2,255],[[],[]],["",""],[{},{}],[null,null]]"#)
+        .unwrap();
+    let a = d.root();
+    assert_eq!(a.at(0).unwrap().at(1).unwrap().as_str(), Some("xyz"));
+    assert!(matches!(
+        a.at(1).unwrap().at(1).unwrap().kind(),
+        Kind::Bool(false)
+    ));
+    assert!(matches!(
+        a.at(2).unwrap().at(2).unwrap().kind(),
+        Kind::Number(Number::Unsigned(255))
+    ));
+    assert!(a
+        .at(3)
+        .unwrap()
+        .at(1)
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(a.at(4).unwrap().at(1).unwrap().as_str(), Some(""));
+    assert!(a
+        .at(5)
+        .unwrap()
+        .at(1)
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert!(matches!(a.at(6).unwrap().at(1).unwrap().kind(), Kind::Null));
+}
+
+#[test]
+fn strings_across_word_boundaries() {
+    for len in 0..32 {
+        let prefix = "x".repeat(len);
+        let text = format!(r#""{prefix}π🚀\\\"\n\u0000""#);
+        let doc = parse(&text).unwrap();
+        assert_eq!(doc.root().as_str().unwrap(), format!("{prefix}π🚀\\\"\n\0"));
+        assert!(parse(&format!("\"{prefix}")).is_err());
+        for c in 0..32u8 {
+            assert_eq!(
+                parse(&format!("\"{prefix}{}abc123456789\"", char::from(c)))
+                    .err()
+                    .unwrap()
+                    .offset,
+                len + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn indexed_objects_keep_keys_and_order() {
+    for n in [7, 15, 16, 17, 31, 32, 33, 39, 63, 64, 65, 257, 1025] {
+        // More than 256 distinct keys necessarily collide in a byte table.
+        let fields = (0..n)
+            .map(|i| format!(r#""key{i}":"v{i}""#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let input =
+            format!(r#"{{"child":{{{fields},"\u0061":true,"a":false,"":null,"🐈":"cat"}}}}"#);
+        let d = parse(&input).unwrap();
+        let child = d.root().get("child").unwrap().to_document();
+        drop(d);
+        let o = child.root().as_object().unwrap();
+        assert_eq!(o.len(), n + 4);
+        for i in 0..n {
+            assert_eq!(
+                o.get(&format!("key{i}")).unwrap().as_str().unwrap(),
+                format!("v{i}")
+            );
+            assert!(o.get(&format!("kex{i}")).is_none());
+        }
+        assert!(matches!(o.get("a").unwrap().kind(), Kind::Bool(true)));
+        assert!(matches!(o.get("").unwrap().kind(), Kind::Null));
+        assert_eq!(o.get("🐈").unwrap().as_str(), Some("cat"));
+        assert!(o
+            .iter()
+            .rev()
+            .take(4)
+            .map(|(k, _)| k)
+            .eq(["🐈", "", "a", "a"]));
+    }
+}
+
+#[test]
+fn tag_queries_and_partial_iteration() {
+    let doc = parse(r#"[null,false,true,-1,2,"",[],{}]"#).unwrap();
+    let array = doc.root().as_array().unwrap();
+    for (i, v) in array.iter().enumerate() {
+        let flags = [
+            v.is_null(),
+            v.is_boolean(),
+            v.is_number(),
+            v.is_string(),
+            v.is_array(),
+            v.is_object(),
+        ];
+        assert_eq!(flags.iter().filter(|&&flag| flag).count(), 1);
+        assert!(flags[[0, 1, 1, 2, 2, 3, 4, 5][i]]);
+    }
+    let mut items = array.iter();
+    assert!(items.next().unwrap().is_null());
+    assert!(items.next_back().unwrap().is_object());
+    assert_eq!(items.len(), 6);
+    assert_eq!(items.map(|v| v.is_number() as usize).sum::<usize>(), 2);
+    assert!(array.get(usize::MAX).is_none());
+}
+
+#[test]
+fn uniform_iteration() {
+    for (json, count) in [
+        ("[]", 0),
+        ("[null]", 1),
+        ("[null,null,null]", 3),
+        ("[42,43,44]", 0),
+        (r#"["one long string"]"#, 0),
+    ] {
+        let d = parse(json).unwrap();
+        let a = d.root().as_array().unwrap();
+        assert_eq!(a.iter().map(|v| v.is_null() as usize).sum::<usize>(), count);
+        assert_eq!(a.iter().rev().count(), a.len());
+    }
+}

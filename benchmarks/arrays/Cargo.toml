@@ -1,0 +1,11 @@
+[package]
+name="dom-bench"
+version="0.1.0"
+edition="2021"
+[features]
+memory=[]
+[dependencies]
+jsonslice={path="../.."}
+serde_json="1"
+sonny-jim={path="../sonny-jim"}
+previous={path="baseline"}
