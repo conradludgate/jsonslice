@@ -1,9 +1,12 @@
 use super::{read, Value};
 use core::ops::Range;
 
+pub(super) const PAIR: u8 = 0xc0;
+
 #[derive(Clone, Copy, Debug)]
 enum Layout {
     Uniform { tag: u8, stride: usize },
+    Pair { split: usize, tags: u8 },
     Indexed { width: u8, offsets: usize },
 }
 
@@ -15,11 +18,12 @@ pub struct Array<'a> {
     layout: Layout,
 }
 
-// W = 0 denotes a fixed stride. Dispatch once for a whole fold.
+// W = 0 denotes a fixed stride, W = 9 a pair. Dispatch once for a whole fold.
 macro_rules! dispatch {
     ($layout:expr, $apply:ident) => {
         match $layout {
             Layout::Uniform { stride, tag } => $apply!(0, stride, tag),
+            Layout::Pair { split, tags } => $apply!(9, split, tags),
             Layout::Indexed { width, offsets } => match width {
                 1 => $apply!(1, offsets, 0),
                 2 => $apply!(2, offsets, 0),
@@ -43,6 +47,22 @@ impl<'a> Array<'a> {
                 layout: Layout::Uniform { stride: 0, tag: 0 },
             };
         };
+        if d >= PAIR {
+            let mut it = body.iter().rev().copied();
+            let distance = super::parse::take(&mut it);
+            let body = &body[..it.len()];
+            let shorter = (distance >> 1) as usize;
+            let split = if distance & 1 == 0 {
+                shorter
+            } else {
+                body.len() - shorter
+            };
+            return Self {
+                body,
+                n: 2,
+                layout: Layout::Pair { split, tags: d },
+            };
+        }
         if d & 0xc0 != 0 {
             let stride = if d & 128 != 0 {
                 body.len()
@@ -94,6 +114,19 @@ impl<'a> Array<'a> {
     }
     #[inline(always)]
     fn element<const W: usize>(self, base: usize, tag: u8, i: usize) -> Value<'a> {
+        if W == 9 {
+            return if i == 0 {
+                Value {
+                    tag: (tag >> 3) & 7,
+                    data: &self.body[..base],
+                }
+            } else {
+                Value {
+                    tag: tag & 7,
+                    data: &self.body[base..],
+                }
+            };
+        }
         if W == 0 {
             let start = i * base;
             return Value {

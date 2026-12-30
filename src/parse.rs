@@ -63,7 +63,7 @@ fn put(buf: &mut Vec<u8>, mut x: u64) {
     }
     buf.push(x as u8)
 }
-fn take(it: &mut impl Iterator<Item = u8>) -> u64 {
+pub(super) fn take(it: &mut impl Iterator<Item = u8>) -> u64 {
     let mut x = 0;
     for shift in (0..64).step_by(7) {
         let b = it.next().unwrap();
@@ -75,7 +75,7 @@ fn take(it: &mut impl Iterator<Item = u8>) -> u64 {
     unreachable!()
 }
 // Parent links are read from the back after removing a container's temporary entries.
-fn push_link(buf: &mut Vec<u8>, x: u64) {
+fn put_reversed(buf: &mut Vec<u8>, x: u64) {
     let i = buf.len();
     put(buf, x);
     buf[i..].reverse()
@@ -129,8 +129,8 @@ impl Parser<'_> {
                     self.ws();
                     if !self.eat(end) {
                         let prev = self.tmp.len() - f.mark;
-                        push_link(&mut self.tmp, prev as u64);
-                        push_link(&mut self.tmp, (start - f.base) as u64);
+                        put_reversed(&mut self.tmp, prev as u64);
+                        put_reversed(&mut self.tmp, (start - f.base) as u64);
                         self.tmp.push(f.kind);
                         f = Frame {
                             kind,
@@ -194,19 +194,36 @@ impl Parser<'_> {
         let scratch = &self.tmp[f.mark..];
         let object = f.kind == OBJ;
         let n = scratch.iter().filter(|&&b| b < 128).count() / (1 + object as usize);
-        if !object && n == 1 {
-            self.out.push(128 | (scratch[0] & 7));
-            return;
-        }
         let w = width(size << 3);
         let cw = width(n as u64);
-        // Equal one-byte deltas imply equal tags and payload sizes.
-        if !object && scratch[0] < 64 && scratch.iter().all(|&b| b == scratch[0]) {
-            if size == 0 {
-                self.out.extend_from_slice(&(n as u64).to_le_bytes()[..cw]);
+        if !object {
+            if n == 1 {
+                self.out.push(128 | (scratch[0] & 7));
+                return;
             }
-            self.out.push(64 | scratch[0]);
-            return;
+            // Equal one-byte deltas imply equal tags and payload sizes.
+            if scratch[0] < 64 && scratch.iter().all(|&b| b == scratch[0]) {
+                if size == 0 {
+                    self.out.extend_from_slice(&(n as u64).to_le_bytes()[..cw]);
+                }
+                self.out.push(64 | scratch[0]);
+                return;
+            }
+            if n == 2 {
+                let mut it = scratch.iter().copied();
+                let first = take(&mut it);
+                let second = it.next().unwrap();
+                let left = first >> 3;
+                let right = size - left;
+                // A reversed varint locates the split from the nearer end.
+                put_reversed(
+                    &mut self.out,
+                    left.min(right) << 1 | u64::from(right < left),
+                );
+                self.out
+                    .push(array::PAIR | ((first as u8 & 7) << 3) | (second & 7));
+                return;
+            }
         }
         // Only the root knows that no more siblings will follow. Reserve
         // its tables, footer and final tag together to avoid a late doubling.

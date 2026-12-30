@@ -359,3 +359,42 @@ fn radix_order_and_duplicate_runs() {
         Kind::Bool(false)
     ));
 }
+
+#[test]
+fn pair_boundaries_and_iteration() {
+    for n in [0, 1, 7, 8, 15, 16, 63, 64, 8191, 8192] {
+        let a = "a".repeat(n);
+        let b = "b".repeat(n + 1);
+        for (left, right) in [(&a, &b), (&b, &a), (&b, &b)] {
+            let doc = parse(&format!(r#"{{"pair":["{left}","{right}"],"end":0}}"#)).unwrap();
+            let copy = doc.root().get("pair").unwrap().to_document();
+            drop(doc);
+            let pair = copy.root().as_array().unwrap();
+            assert_eq!(pair.len(), 2);
+            assert_eq!(
+                pair.iter()
+                    .map(|v| v.as_str().unwrap().len())
+                    .sum::<usize>(),
+                left.len() + right.len()
+            );
+            assert!(pair.get(2).is_none());
+            assert_eq!(pair.get(0).unwrap().as_str(), Some(left.as_str()));
+            assert_eq!(pair.get(1).unwrap().as_str(), Some(right.as_str()));
+            assert!(pair.iter().map(|v| v.as_str().unwrap()).eq([left, right]));
+            assert!(pair
+                .iter()
+                .rev()
+                .map(|v| v.as_str().unwrap())
+                .eq([right, left]));
+        }
+    }
+    let doc = parse(r#"[{"a":42},false]"#).unwrap();
+    assert_eq!(
+        doc.encoded_len(),
+        doc.root().at(0).unwrap().to_document().encoded_len() + 2
+    );
+    assert!(matches!(
+        doc.root().at(1).unwrap().kind(),
+        Kind::Bool(false)
+    ));
+}

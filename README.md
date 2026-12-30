@@ -35,6 +35,7 @@ Objects with at least 32 keys set bit 7 of the descriptor. Clear that bit before
 Empty containers have no bytes. Otherwise read the last byte of the container first.
 
 * For a general container, the descriptor is (count_width - 1) << 3 OR (entry_width - 1). The preceding count gives the number of elements or pairs. Before the count are the tagged value ends, each (end << 3) OR tag. Objects additionally have a table of untagged key ends immediately before the value table, using the same width. Everything before the tables is payload. All offsets are relative to its start. Each key starts at the previous value end, or zero.
+* Array descriptors 192–255 encode a pair. Bits 3–5 hold the first tag and bits 0–2 the second. Read a backwards unsigned LEB128 immediately before the descriptor. Its low bit selects the shorter child (0 for left, 1 for right), and the remaining bits give that child’s byte length. The rest of the payload belongs to the other child.
 * Array descriptors 128–135 encode a singleton with the child tag in the low bits. Its payload is the entire preceding slice.
 * Array descriptors 64–127 share a tag in bits 0–2 and stride in bits 3–5. For a nonzero stride, dividing the payload length by the stride gives the count. With zero stride only the count precedes the descriptor. This mode requires identical tags and widths of at most seven bytes.
 
@@ -57,7 +58,7 @@ A useful stress case is alternating 1 and 0. Zero uses no bytes, so these entrie
 
 ## Array access
 
-Keep the result of as_array() for repeated lookups. It caches the layout, including a uniform stride or the start and width of the index. The forward iterator specialises fold by width. The value predicates is_null, is_boolean, is_number, is_string, is_array and is_object compare tags directly without decoding the payload.
+Keep the result of as_array() for repeated lookups. It caches the layout, including a pair split, a uniform stride or the start and width of the index. The forward iterator specialises fold by width. The value predicates is_null, is_boolean, is_number, is_string, is_array and is_object compare tags directly without decoding the payload.
 
 ## Tests and benchmarks
 
