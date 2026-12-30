@@ -27,7 +27,10 @@ The final byte of a document holds the root tag. A borrowed Value carries the ta
 | 5, 6 | Array, object |
 | 7 | Minimal unsigned integer bytes, empty for zero |
 
-Objects with at least 32 keys set bit 7 of the descriptor. Clear that bit before reading the count width. In these objects, a byte per key sits between the value ends and count. The decoder scans these fingerprints eight at a time and compares decoded key bytes for each candidate. Collisions can slow the linear search and never replace equality checks. Array flags are unchanged.
+Objects with at least 32 keys set bit 7 of the descriptor. Clear that bit before reading the count width. Their index sits between the value ends and count. Array flags are unchanged.
+
+* Objects with 32–4095 members store one fingerprint byte per key. Lookup checks decoded key bytes for each candidate.
+* Objects with 4096 or more members store zero-based entry numbers sorted by decoded key bytes, breaking ties by input position. Each number uses the minimum whole bytes needed for the largest entry number. Sorting takes O(n log n) comparisons in place. Binary search takes O(log n) key comparisons for the first or last match. Finding all k matches takes two binary searches and O(k) iteration. Comparisons can read a long common prefix.
 
 Empty containers have no bytes. Otherwise read the last byte of the container first.
 
@@ -58,4 +61,4 @@ Keep the result of as_array() for repeated lookups. It caches the layout, includ
 
 ## Tests and benchmarks
 
-Run `cargo test --locked` to exercise the parser and DOM. Run `cargo run --release --example space` to inspect buffer sizes. The [array benchmark](benchmarks/arrays/README.md) compares random access and iteration with sonny-jim and serde_json.
+The in-place index sort uses `slice::as_chunks_mut` (Rust 1.88 or newer). Run `cargo test --locked` to exercise the parser and DOM. Run `cargo run --release --example space` to inspect buffer sizes. The [array benchmark](benchmarks/arrays/README.md) compares random access and iteration with sonny-jim and serde_json.

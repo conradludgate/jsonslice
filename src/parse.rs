@@ -210,7 +210,11 @@ impl Parser<'_> {
         }
         // Only the root knows that no more siblings will follow. Reserve
         // its tables, footer and final tag together to avoid a late doubling.
-        let extra = if object && n >= fingerprint::MIN_KEYS {
+        let sorted = object && n >= sorted::MIN_KEYS;
+        let fingerprints = object && !sorted && n >= fingerprint::MIN_KEYS;
+        let extra = if sorted {
+            sorted::byte_len(n)
+        } else if fingerprints {
             n
         } else {
             0
@@ -229,7 +233,7 @@ impl Parser<'_> {
             if object {
                 let start = end as usize;
                 end += take(&mut it);
-                if extra != 0 {
+                if fingerprints {
                     let hash = fingerprint::hash(&self.out[f.base + start..f.base + end as usize]);
                     self.out[tags + i] = hash;
                 }
@@ -241,6 +245,17 @@ impl Parser<'_> {
             self.out[values + i * w..][..w].copy_from_slice(&tagged.to_le_bytes()[..w]);
         }
         debug_assert_eq!(end, size);
+        if sorted {
+            let (body, order) = self.out.split_at_mut(tags);
+            let table = Table {
+                payload: &body[f.base..index],
+                keys: &body[index..values],
+                vals: &body[values..],
+                n,
+                w,
+            };
+            sorted::build(table, order);
+        }
         self.out.extend_from_slice(&(n as u64).to_le_bytes()[..cw]);
         let descriptor = ((cw - 1) << 3 | (w - 1)) as u8;
         self.out.push(if extra == 0 {

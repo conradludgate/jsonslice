@@ -9,6 +9,7 @@ pub use array::Array;
 mod fingerprint;
 mod parse;
 mod scan;
+mod sorted;
 pub use parse::{parse, parse_with_stats, Error, Stats};
 
 const NULL: u8 = 0;
@@ -176,8 +177,14 @@ impl<'a> Table<'a> {
         let cw = ((d & 63) >> 3) as usize + 1;
         let (body, count) = body.split_at(body.len() - cw);
         let n = read(count) as usize;
-        // Keep optional fingerprints at the end of vals to avoid growing the view.
-        let extra = if d & 128 != 0 { n } else { 0 };
+        // Keep the optional index at the end of vals to avoid growing the view.
+        let extra = if d & 128 == 0 {
+            0
+        } else if n >= sorted::MIN_KEYS {
+            sorted::byte_len(n)
+        } else {
+            n
+        };
         let (body, vals) = body.split_at(body.len() - n * w - extra);
         let (payload, keys) = body.split_at(body.len() - n * w);
         Self {
@@ -189,20 +196,24 @@ impl<'a> Table<'a> {
         }
     }
     #[inline]
-    fn bounds(self, i: usize) -> (usize, u64) {
+    fn key(self, i: usize) -> &'a [u8] {
         let at = i * self.w;
         let start = if i == 0 {
             0
         } else {
             (read(&self.vals[at - self.w..at]) >> 3) as usize
         };
-        (start, read(&self.vals[at..at + self.w]))
+        &self.payload[start..read(&self.keys[at..at + self.w]) as usize]
+    }
+    #[inline]
+    fn value(self, i: usize) -> Value<'a> {
+        let at = i * self.w;
+        let end = read(&self.keys[at..at + self.w]) as usize;
+        self.child(end, read(&self.vals[at..at + self.w]))
     }
     #[inline]
     fn match_key(self, i: usize, key: &[u8]) -> Option<Value<'a>> {
-        let (start, entry) = self.bounds(i);
-        let end = read(&self.keys[i * self.w..][..self.w]) as usize;
-        (&self.payload[start..end] == key).then(|| self.child(end, entry))
+        (self.key(i) == key).then(|| self.value(i))
     }
     #[inline]
     fn child(self, start: usize, e: u64) -> Value<'a> {
@@ -224,6 +235,13 @@ impl<'a> Object<'a> {
     /// First matching key in input order. Iteration retains duplicates.
     pub fn get(self, key: &str) -> Option<Value<'a>> {
         let t = self.0;
+        if t.n >= sorted::MIN_KEYS {
+            let pos = t.partition_point(|k| k < key.as_bytes());
+            if pos == t.n {
+                return None;
+            }
+            return t.match_key(t.ordinal(pos), key.as_bytes());
+        }
         if t.vals.len() > t.keys.len() {
             return fingerprint::lookup(t, key.as_bytes());
         }
@@ -241,8 +259,13 @@ impl<'a> Object<'a> {
             _ => unreachable!(),
         }
     }
-    /// Last matching value in input order. Scans from the end.
+    /// Last matching value in input order.
     pub fn get_last(self, key: &str) -> Option<Value<'a>> {
+        let t = self.0;
+        if t.n >= sorted::MIN_KEYS {
+            let pos = t.partition_point(|k| k <= key.as_bytes()).checked_sub(1)?;
+            return t.match_key(t.ordinal(pos), key.as_bytes());
+        }
         self.get_all(key).next_back()
     }
     /// All values for the decoded key in input order, without allocating.
@@ -252,19 +275,39 @@ impl<'a> Object<'a> {
     {
         let t = self.0;
         let key = key.as_bytes();
-        let fingerprints = &t.vals[t.keys.len()..];
-        let fp = (!fingerprints.is_empty()).then(|| fingerprint::hash(key));
-        (0..t.n).filter_map(move |i| {
-            if fp.is_some_and(|b| fingerprints[i] != b) {
-                return None;
-            }
-            t.match_key(i, key)
-        })
+        // Only one of the three ranges is populated. Keep the choice of
+        // index outside the iteration loop, including for reverse iteration.
+        let mut plain = 0..0;
+        let mut fingerprints: &[u8] = &[];
+        let mut matches = 0..0;
+        let mut fp = 0;
+        if t.n >= sorted::MIN_KEYS {
+            matches = t.partition_point(|k| k < key)..t.partition_point(|k| k <= key);
+        } else if t.vals.len() > t.keys.len() {
+            fingerprints = &t.vals[t.keys.len()..];
+            fp = fingerprint::hash(key);
+        } else {
+            plain = 0..t.n;
+        }
+        let candidates = fingerprints
+            .iter()
+            .enumerate()
+            .filter_map(move |(i, &b)| (b == fp).then_some(i));
+        plain
+            .chain(candidates)
+            .filter_map(move |i| t.match_key(i, key))
+            .chain(matches.map(move |i| t.value(t.ordinal(i))))
     }
     fn find<const W: usize>(self, key: &[u8]) -> Option<Value<'a>> {
         let t = self.0;
         let mut start = 0;
-        for (k, v) in t.keys.chunks_exact(W).zip(t.vals.chunks_exact(W)) {
+        for (k, v) in t
+            .keys
+            .as_chunks::<W>()
+            .0
+            .iter()
+            .zip(t.vals.as_chunks::<W>().0)
+        {
             let end = read(k) as usize;
             let entry = read(v);
             if &t.payload[start..end] == key {
@@ -279,9 +322,7 @@ impl<'a> Object<'a> {
     ) -> impl DoubleEndedIterator<Item = (&'a str, Value<'a>)> + ExactSizeIterator + 'a {
         (0..self.len()).map(move |i| {
             let t = self.0;
-            let (start, e) = t.bounds(i);
-            let end = read(&t.keys[i * t.w..][..t.w]) as usize;
-            (utf8(&t.payload[start..end]), t.child(end, e))
+            (utf8(t.key(i)), t.value(i))
         })
     }
 }

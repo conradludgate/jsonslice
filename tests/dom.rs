@@ -263,3 +263,64 @@ fn repeated_keys() {
     let empty = parse("{}").unwrap();
     assert_eq!(empty.root().get_all("").count(), 0);
 }
+
+#[test]
+fn sorted_object_boundaries() {
+    for n in [4095, 4096, 4097, 65536, 65537] {
+        // Reverse key order, with equal decoded keys at both ends and in the middle.
+        let mut input = String::from(r#"{"nested":{"a":"first","#);
+        for i in (0..n - 3).rev() {
+            if i == n / 2 {
+                input.push_str(r#""\u0061":"middle","#);
+            }
+            input.push_str(&format!(r#""key{i}":"{i}","#));
+        }
+        input.push_str(r#""a":"last"},"tail":true}"#);
+        let doc = parse(&input).unwrap();
+        assert!(doc.root().get("tail").unwrap().is_boolean());
+        let detached = doc.root().get("nested").unwrap().to_document();
+        drop(doc);
+        let root = detached.root();
+        let o = root.as_object().unwrap();
+        assert_eq!(o.len(), n);
+        assert_eq!(root.get("a").unwrap().as_str(), Some("first"));
+        assert_eq!(root.get_last("a").unwrap().as_str(), Some("last"));
+        let mut matches = root.get_all("a");
+        for (value, expected) in [
+            (matches.next_back(), "last"),
+            (matches.next(), "first"),
+            (matches.next(), "middle"),
+        ] {
+            assert_eq!(value.unwrap().as_str(), Some(expected));
+        }
+        assert!(matches.next_back().is_none());
+        for missing in ["", "b", "key00", "z"] {
+            assert!(o.get(missing).is_none());
+            assert!(o.get_last(missing).is_none());
+            assert_eq!(o.get_all(missing).count(), 0);
+        }
+        let keys = o.iter().filter(|(k, _)| *k != "a").map(|(k, _)| k);
+        assert!(keys.eq((0..n - 3).rev().map(|i| format!("key{i}"))));
+        for i in [0, 1, 99, 999, 1000, n - 4] {
+            let key = format!("key{i}");
+            let expected = i.to_string();
+            assert_eq!(o.get(&key).unwrap().as_str(), Some(expected.as_str()));
+            assert_eq!(o.get_last(&key).unwrap().as_str(), Some(expected.as_str()));
+            assert_eq!(o.get_all(&key).count(), 1);
+        }
+    }
+}
+
+#[test]
+fn sorted_identical_empty_keys() {
+    let input = format!("{{{}\"\":true}}", "\"\":false,".repeat(4095));
+    let doc = parse(&input).unwrap();
+    let root = doc.root();
+    assert!(matches!(root.get("").unwrap().kind(), Kind::Bool(false)));
+    assert!(matches!(
+        root.get_last("").unwrap().kind(),
+        Kind::Bool(true)
+    ));
+    assert_eq!(root.get_all("").count(), 4096);
+    assert!(root.get("385").is_none());
+}
