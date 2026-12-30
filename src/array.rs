@@ -2,6 +2,7 @@ use super::{read, Value};
 use core::ops::Range;
 
 pub(super) const PAIR: u8 = 0xc0;
+pub(super) const FULL_UINT: u8 = 136;
 
 #[derive(Clone, Copy, Debug)]
 enum Layout {
@@ -61,6 +62,16 @@ impl<'a> Array<'a> {
                 body,
                 n: 2,
                 layout: Layout::Pair { split, tags: d },
+            };
+        }
+        if d == FULL_UINT {
+            return Self {
+                body,
+                n: body.len() / 8,
+                layout: Layout::Uniform {
+                    stride: 8,
+                    tag: super::INT,
+                },
             };
         }
         if d & 0xc0 != 0 {

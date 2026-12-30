@@ -74,6 +74,49 @@ pub(super) fn take(it: &mut impl Iterator<Item = u8>) -> u64 {
     }
     unreachable!()
 }
+// Unsigned lengths and tags fit in one scratch byte, even for u64::MAX.
+// Expand backwards so each unread source stays below its destination.
+fn pad_integers(out: &mut Vec<u8>, base: usize, scratch: &[u8], indexed: u64) -> bool {
+    let mut stride = 0;
+    for &entry in scratch {
+        if entry & 7 != INT {
+            return false;
+        }
+        stride = stride.max(usize::from(entry >> 3));
+    }
+    let Some(len) = stride.checked_mul(scratch.len()) else {
+        return false;
+    };
+    if len as u64 >= indexed {
+        return false;
+    }
+    let mut end = out.len();
+    out.resize(base + len, 0);
+    if stride == 1 {
+        for (i, &entry) in scratch.iter().enumerate().rev() {
+            let size = usize::from(entry >> 3);
+            end -= size;
+            out[base + i] = if size == 0 { 0 } else { out[end] };
+        }
+    } else {
+        for (i, &entry) in scratch.iter().enumerate().rev() {
+            let size = usize::from(entry >> 3);
+            let dst = base + i * stride;
+            end -= size;
+            if end == dst && size == stride {
+                break;
+            }
+            let value = read(&out[end..end + size]);
+            out[dst..dst + stride].copy_from_slice(&value.to_le_bytes()[..stride]);
+        }
+    }
+    out.push(if stride == 8 {
+        array::FULL_UINT
+    } else {
+        64 | (stride as u8) << 3 | INT
+    });
+    true
+}
 // Parent links are read from the back after removing a container's temporary entries.
 fn put_reversed(buf: &mut Vec<u8>, x: u64) {
     let i = buf.len();
@@ -202,11 +245,17 @@ impl Parser<'_> {
                 return;
             }
             // Equal one-byte deltas imply equal tags and payload sizes.
-            if scratch[0] < 64 && scratch.iter().all(|&b| b == scratch[0]) {
+            if (scratch[0] < 64 || scratch[0] == (8 << 3 | INT))
+                && scratch.iter().all(|&b| b == scratch[0])
+            {
                 if size == 0 {
                     self.out.extend_from_slice(&(n as u64).to_le_bytes()[..cw]);
                 }
-                self.out.push(64 | scratch[0]);
+                self.out.push(if scratch[0] < 64 {
+                    64 | scratch[0]
+                } else {
+                    array::FULL_UINT
+                });
                 return;
             }
             if n == 2 {
@@ -222,6 +271,20 @@ impl Parser<'_> {
                 );
                 self.out
                     .push(array::PAIR | ((first as u8 & 7) << 3) | (second & 7));
+                return;
+            }
+            // Only all-integer arrays can benefit. Reject multi-byte lengths
+            // and non-integer endpoints before scanning the interior.
+            if scratch.len() == n
+                && scratch[0] & 7 == INT
+                && scratch[n - 1] & 7 == INT
+                && pad_integers(
+                    &mut self.out,
+                    f.base,
+                    scratch,
+                    size + n as u64 * w as u64 + cw as u64,
+                )
+            {
                 return;
             }
         }

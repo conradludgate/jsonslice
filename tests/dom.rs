@@ -398,3 +398,64 @@ fn pair_boundaries_and_iteration() {
         Kind::Bool(false)
     ));
 }
+
+#[test]
+fn padded_unsigned_arrays() {
+    for stride in 1..=8 {
+        let max = 1u64 << (8 * (stride - 1));
+        let mut numbers = vec![max; 64];
+        numbers[0] = 0;
+        numbers[15] = 1;
+        numbers[63] = max - 1;
+        let doc = parse(&format!(r#"[null,{numbers:?},true]"#)).unwrap();
+        let copy = doc.root().at(1).unwrap().to_document();
+        assert_eq!(copy.encoded_len(), numbers.len() * stride + 2);
+        let array = copy.root().as_array().unwrap();
+        assert_eq!(array.len(), numbers.len());
+        for (i, &n) in numbers.iter().enumerate() {
+            assert!(
+                matches!(array.get(i).unwrap().kind(), Kind::Number(Number::Unsigned(x)) if x == n)
+            );
+        }
+    }
+    for (input, size) in [
+        ("[1,0,1,0]", 6),
+        ("[0,0,0]", 3),
+        ("[0,0,18446744073709551615]", 14),
+        ("[18446744073709551615,18446744073709551615]", 18),
+    ] {
+        assert_eq!(parse(input).unwrap().encoded_len(), size);
+    }
+    let mixed = parse("[0,1,2,-1]").unwrap();
+    assert!(matches!(
+        mixed.root().at(3).unwrap().kind(),
+        Kind::Number(Number::Decimal("-1"))
+    ));
+}
+
+#[test]
+fn unsigned_padding_overlapping_moves() {
+    for width in 1..=8 {
+        let high = 1u64 << (8 * (width - 1));
+        for gap in [0, 1, 15, 31] {
+            for narrow in 0..width {
+                let mut numbers = [high; 32];
+                numbers[gap] = if narrow == 0 {
+                    0
+                } else {
+                    (1u64 << (8 * narrow)) - 1
+                };
+                let doc = parse(&format!("{numbers:?}")).unwrap();
+                assert_eq!(doc.encoded_len(), numbers.len() * width + 2);
+                let a = doc.root().as_array().unwrap();
+                assert!(a
+                    .iter()
+                    .map(|v| match v.kind() {
+                        Kind::Number(number) => number,
+                        _ => panic!("expected an integer"),
+                    })
+                    .eq(numbers.into_iter().map(Number::Unsigned)));
+            }
+        }
+    }
+}
