@@ -324,3 +324,38 @@ fn sorted_identical_empty_keys() {
     assert_eq!(root.get_all("").count(), 4096);
     assert!(root.get("385").is_none());
 }
+
+#[test]
+fn radix_order_and_duplicate_runs() {
+    // Force many pending ranges, a shared prefix, embedded NUL, multi-byte
+    // characters and a terminal bucket larger than the comparison cutoff.
+    let prefix = "a".repeat(128);
+    let mut fields = Vec::new();
+    let mut expected = std::collections::BTreeMap::<String, Vec<String>>::new();
+    for i in 0..8192 {
+        let (raw, decoded) = match i % 8 {
+            0 => ("", ""),
+            1 => (r"\u0000", "\0"),
+            2 => (r"\u00e9", "é"),
+            3 => ("é", "é"),
+            4 => ("🚀", "🚀"),
+            _ => ("z", "z"),
+        };
+        let c = (b'0' + (i * 37 % 43) as u8) as char;
+        fields.push(format!(r#""{prefix}{c}{raw}":"{i}""#));
+        expected
+            .entry(format!("{prefix}{c}{decoded}"))
+            .or_default()
+            .push(i.to_string());
+    }
+    let input = format!(r#"[true,{{{}}},false]"#, fields.join(","));
+    let doc = parse(&input).unwrap();
+    let obj = doc.root().at(1).unwrap().as_object().unwrap();
+    for (key, values) in expected {
+        assert!(obj.get_all(&key).map(|v| v.as_str().unwrap()).eq(values));
+    }
+    assert!(matches!(
+        doc.root().at(2).unwrap().kind(),
+        Kind::Bool(false)
+    ));
+}

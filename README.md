@@ -30,7 +30,7 @@ The final byte of a document holds the root tag. A borrowed Value carries the ta
 Objects with at least 32 keys set bit 7 of the descriptor. Clear that bit before reading the count width. Their index sits between the value ends and count. Array flags are unchanged.
 
 * Objects with 32–4095 members store one fingerprint byte per key. Lookup checks decoded key bytes for each candidate.
-* Objects with 4096 or more members store zero-based entry numbers sorted by decoded key bytes, breaking ties by input position. Each number uses the minimum whole bytes needed for the largest entry number. Sorting takes O(n log n) comparisons in place. Binary search takes O(log n) key comparisons for the first or last match. Finding all k matches takes two binary searches and O(k) iteration. Comparisons can read a long common prefix.
+* Objects with 4096 or more members store zero-based entry numbers sorted by decoded key bytes, breaking ties by input position. Each number uses the minimum whole bytes needed for the largest entry number. An iterative MSD radix sort reuses the pending lengths buffer to partition entries by key byte. Small buckets use comparison sorting and identical keys are ordered by entry number. Binary search takes O(log n) key comparisons for the first or last match. Finding all k matches takes two binary searches and O(k) iteration. Comparisons can read a long common prefix.
 
 Empty containers have no bytes. Otherwise read the last byte of the container first.
 
