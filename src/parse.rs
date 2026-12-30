@@ -254,7 +254,7 @@ impl Parser<'_> {
                 n,
                 w,
             };
-            sorted::build(table, order);
+            sorted::build(table, order, &mut self.tmp[f.mark..]);
         }
         self.out.extend_from_slice(&(n as u64).to_le_bytes()[..cw]);
         let descriptor = ((cw - 1) << 3 | (w - 1)) as u8;
