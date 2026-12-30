@@ -180,6 +180,8 @@ fn indexed_objects_keep_keys_and_order() {
             assert!(o.get(&format!("kex{i}")).is_none());
         }
         assert!(matches!(o.get("a").unwrap().kind(), Kind::Bool(true)));
+        assert!(matches!(o.get_last("a").unwrap().kind(), Kind::Bool(false)));
+        assert_eq!(o.get_all("a").count(), 2);
         assert!(matches!(o.get("").unwrap().kind(), Kind::Null));
         assert_eq!(o.get("🐈").unwrap().as_str(), Some("cat"));
         assert!(o
@@ -229,4 +231,35 @@ fn uniform_iteration() {
         assert_eq!(a.iter().map(|v| v.is_null() as usize).sum::<usize>(), count);
         assert_eq!(a.iter().rev().count(), a.len());
     }
+}
+
+#[test]
+fn repeated_keys() {
+    for n in [0, 26, 27, 28, 257] {
+        let input = format!(
+            r#"{{"":"first",{}"385":null,"":"middle","385":true,"":"last"}}"#,
+            r#""other":0,"#.repeat(n)
+        );
+        let doc = parse(&input).unwrap();
+        let root = doc.root();
+        let object = root.as_object().unwrap();
+        assert_eq!(object.len(), n + 5);
+        assert_eq!(root.get("").unwrap().as_str(), Some("first"));
+        assert_eq!(root.get_last("").unwrap().as_str(), Some("last"));
+        // "385" and "" collide under the current fingerprint function.
+        let mut values = root.get_all("");
+        assert_eq!(values.next_back().unwrap().as_str(), Some("last"));
+        assert_eq!(values.next().unwrap().as_str(), Some("first"));
+        assert_eq!(values.next_back().unwrap().as_str(), Some("middle"));
+        assert!(values.next().is_none());
+        assert!(object.get_all("385").map(|v| v.is_null()).eq([true, false]));
+        assert!(object.get_last("missing").is_none());
+        assert_eq!(object.get_all("missing").count(), 0);
+        let value = object.get_all(&String::from("385")).next().unwrap();
+        assert!(value.is_null());
+        assert!(value.get_last("").is_none());
+        assert_eq!(value.get_all("").count(), 0);
+    }
+    let empty = parse("{}").unwrap();
+    assert_eq!(empty.root().get_all("").count(), 0);
 }

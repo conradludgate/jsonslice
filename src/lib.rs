@@ -107,8 +107,22 @@ impl<'a> Value<'a> {
     pub fn as_str(self) -> Option<&'a str> {
         (self.tag == STR).then(|| utf8(self.data))
     }
+    /// First matching value in input order, or None for non-objects.
     pub fn get(self, key: &str) -> Option<Self> {
         self.as_object()?.get(key)
+    }
+    /// Last matching value in input order, or None for non-objects.
+    pub fn get_last(self, key: &str) -> Option<Self> {
+        self.as_object()?.get_last(key)
+    }
+    /// All values for the decoded key in input order. Empty for non-objects.
+    pub fn get_all<'k>(self, key: &'k str) -> impl DoubleEndedIterator<Item = Self> + 'k
+    where
+        'a: 'k,
+    {
+        self.as_object()
+            .into_iter()
+            .flat_map(move |o| o.get_all(key))
     }
     pub fn at(self, index: usize) -> Option<Self> {
         self.as_array()?.get(index)
@@ -185,6 +199,12 @@ impl<'a> Table<'a> {
         (start, read(&self.vals[at..at + self.w]))
     }
     #[inline]
+    fn match_key(self, i: usize, key: &[u8]) -> Option<Value<'a>> {
+        let (start, entry) = self.bounds(i);
+        let end = read(&self.keys[i * self.w..][..self.w]) as usize;
+        (&self.payload[start..end] == key).then(|| self.child(end, entry))
+    }
+    #[inline]
     fn child(self, start: usize, e: u64) -> Value<'a> {
         Value {
             tag: e as u8 & 7,
@@ -220,6 +240,26 @@ impl<'a> Object<'a> {
             8 => self.find::<8>(key.as_bytes()),
             _ => unreachable!(),
         }
+    }
+    /// Last matching value in input order. Scans from the end.
+    pub fn get_last(self, key: &str) -> Option<Value<'a>> {
+        self.get_all(key).next_back()
+    }
+    /// All values for the decoded key in input order, without allocating.
+    pub fn get_all<'k>(self, key: &'k str) -> impl DoubleEndedIterator<Item = Value<'a>> + 'k
+    where
+        'a: 'k,
+    {
+        let t = self.0;
+        let key = key.as_bytes();
+        let fingerprints = &t.vals[t.keys.len()..];
+        let fp = (!fingerprints.is_empty()).then(|| fingerprint::hash(key));
+        (0..t.n).filter_map(move |i| {
+            if fp.is_some_and(|b| fingerprints[i] != b) {
+                return None;
+            }
+            t.match_key(i, key)
+        })
     }
     fn find<const W: usize>(self, key: &[u8]) -> Option<Value<'a>> {
         let t = self.0;

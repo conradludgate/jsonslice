@@ -35,7 +35,15 @@ Empty containers have no bytes. Otherwise read the last byte of the container fi
 * Array descriptors 128–135 encode a singleton with the child tag in the low bits. Its payload is the entire preceding slice.
 * Array descriptors 64–127 share a tag in bits 0–2 and stride in bits 3–5. For a nonzero stride, dividing the payload length by the stride gives the count. With zero stride only the count precedes the descriptor. This mode requires identical tags and widths of at most seven bytes.
 
-Array access is constant time. Object lookup scans keys, returning the first match. Iteration preserves order and duplicate keys. Safe string access rechecks UTF-8. Isolated surrogate escapes are rejected. This prototype has no external binary loader, async interface, serializer or configurable memory limits. Do not rely on binary stability.
+Array access is constant time. Object lookup compares decoded keys. `get` returns the first match, `get_last` returns the last and `get_all` iterates over every match in input order without allocating. Object iteration preserves order and duplicate keys. Safe string access rechecks UTF-8. Isolated surrogate escapes are rejected. This prototype has no external binary loader, async interface, serializer or configurable memory limits. Do not rely on binary stability.
+
+~~~rust
+let doc = jsonslice::parse(r#"{"tag":"a","id":1,"\u0074ag":"b"}"#).unwrap();
+let root = doc.root();
+assert_eq!(root.get("tag").unwrap().as_str(), Some("a"));
+assert_eq!(root.get_last("tag").unwrap().as_str(), Some("b"));
+assert!(root.get_all("tag").map(|v| v.as_str().unwrap()).eq(["a", "b"]));
+~~~
 
 ## Reproduce
 

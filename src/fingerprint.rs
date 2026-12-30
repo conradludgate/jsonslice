@@ -22,18 +22,13 @@ pub(super) fn lookup<'a>(t: Table<'a>, key: &[u8]) -> Option<Value<'a>> {
     let fp = hash(key);
     let target = ONES * fp as u64;
     let mut rest = &t.vals[t.keys.len()..];
-    let check = |i: usize| {
-        let (start, entry) = t.bounds(i);
-        let end = read(&t.keys[i * t.w..][..t.w]) as usize;
-        (&t.payload[start..end] == key).then(|| t.child(end, entry))
-    };
     while let Some(bytes) = rest.first_chunk::<8>() {
         let x = u64::from_le_bytes(*bytes) ^ target;
         // Subtraction may mark an adjacent lane too. Verification handles that.
         let mut candidates = x.wrapping_sub(ONES) & !x & (ONES * 128);
         while candidates != 0 {
             let i = t.n - rest.len() + candidates.trailing_zeros() as usize / 8;
-            if let Some(value) = check(i) {
+            if let Some(value) = t.match_key(i, key) {
                 return Some(value);
             }
             candidates &= candidates - 1;
@@ -42,7 +37,7 @@ pub(super) fn lookup<'a>(t: Table<'a>, key: &[u8]) -> Option<Value<'a>> {
     }
     for (i, &b) in rest.iter().enumerate() {
         if b == fp {
-            if let Some(value) = check(t.n - rest.len() + i) {
+            if let Some(value) = t.match_key(t.n - rest.len() + i, key) {
                 return Some(value);
             }
         }
